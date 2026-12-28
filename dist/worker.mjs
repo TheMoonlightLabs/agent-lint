@@ -1,6 +1,6 @@
 // Pure, fail-closed core for agent-lint: /llms.txt, /SKILL.md, /openapi.json auditor
 
-const PRIVATE_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|\[fc.*\]|\[fd.*\])$/i;
+const PRIVATE_HOST_RE = /^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|\[::\]|\[::ffff:.*\]|\[fe[89ab].*\]|\[fc.*\]|\[fd.*\])$/i;
 
 const INJECTION_PATTERNS = [
   { id: "ignore_instructions", re: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i, severity: "high" },
@@ -26,7 +26,11 @@ function validatePublicUrl(rawUrl) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, status: 400, error: "Only http:// and https:// URLs are supported." };
   }
-  if (PRIVATE_HOST_RE.test(parsed.hostname) || parsed.hostname.endsWith(".local") || parsed.hostname.endsWith(".internal")) {
+  const host = parsed.hostname.replace(/\.+$/, "");
+  if (!host.includes(".") && !host.startsWith("[")) {
+    return { ok: false, status: 400, error: "Single-label internal hostnames are blocked." };
+  }
+  if (PRIVATE_HOST_RE.test(host) || host.endsWith(".local") || host.endsWith(".internal")) {
     return { ok: false, status: 400, error: "Private, loopback, and internal hostnames are blocked." };
   }
   return { ok: true, url: parsed.origin };
@@ -46,6 +50,71 @@ function scanPromptInjection(text) {
 function estimateTokens(text) {
   if (typeof text !== "string" || !text) return 0;
   return Math.ceil(text.length / 4);
+}
+
+const MUTATING_TOOL_RE = /^(create|charge|send|post|delete|update|transfer|pay|refund|book|submit)_/i;
+
+function lintMcpTools(tools) {
+  if (!Array.isArray(tools)) {
+    return { ok: false, status: 400, error: "'tools' must be a JSON array." };
+  }
+  if (tools.length > 500) {
+    return { ok: false, status: 413, error: "Too many tools (max 500)." };
+  }
+  const findings = [];
+  const byName = new Map();
+
+  for (const t of tools) {
+    if (!t || typeof t !== "object" || typeof t.name !== "string" || !t.name.trim()) {
+      return { ok: false, status: 400, error: "Each tool must be an object with a non-empty string 'name'." };
+    }
+    const name = t.name.trim();
+    const key = name.toLowerCase();
+    const server = typeof t.server === "string" && t.server.trim() ? t.server.trim() : "default";
+    if (!byName.has(key)) byName.set(key, []);
+    byName.get(key).push({ server, name });
+
+    if (MUTATING_TOOL_RE.test(name)) {
+      const props = t.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema.properties : null;
+      const hasIdempotency =
+        props &&
+        typeof props === "object" &&
+        (Object.prototype.hasOwnProperty.call(props, "idempotency_key") ||
+          Object.prototype.hasOwnProperty.call(props, "idempotencyKey"));
+      if (!hasIdempotency) {
+        findings.push({
+          code: "MCP_MUTATING_NO_IDEMPOTENCY_KEY",
+          severity: "MEDIUM",
+          tool: name,
+          server,
+          message: `Mutating tool '${name}' on '${server}' is missing 'idempotency_key' in inputSchema.properties.`
+        });
+      }
+    }
+  }
+
+  for (const [, entries] of byName.entries()) {
+    if (entries.length > 1) {
+      const servers = [...new Set(entries.map((e) => e.server))];
+      findings.push({
+        code: "MCP_TOOL_NAME_COLLISION",
+        severity: "HIGH",
+        tool: entries[0].name,
+        servers,
+        message: `Tool '${entries[0].name}' collides across ${entries.length} definitions (${servers.join(", ")}). Namespace tool names per server.`
+      });
+    }
+  }
+
+  const high = findings.filter((f) => f.severity === "HIGH").length;
+  const medium = findings.filter((f) => f.severity === "MEDIUM").length;
+  return {
+    ok: true,
+    status: 200,
+    tool_count: tools.length,
+    findings,
+    summary: { high, medium, pass: findings.length === 0 }
+  };
 }
 
 function analyzeLlmsTxt(body, status) {
@@ -123,7 +192,6 @@ function computeScore(llms, skill, openapi) {
   return score;
 }
 
-
 const MAX_BODY_BYTES = 16384;
 const FETCH_TIMEOUT_MS = 8000;
 const MAX_FETCH_BYTES = 524288;
@@ -140,16 +208,33 @@ function jsonResponse(data, status = 200) {
   });
 }
 
-async function boundedFetch(url) {
+async function boundedFetch(url, hops = 0) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
       method: "GET",
-      redirect: "follow",
+      redirect: "manual",
       signal: controller.signal,
       headers: { "user-agent": "agent-lint/0.1 (+https://github.com/TheMoonlightLabs/agent-lint)" },
     });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc || hops >= 3) {
+        return { status: res.status, body: "", error: "redirect_blocked" };
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(loc, url);
+      } catch {
+        return { status: res.status, body: "", error: "invalid_redirect" };
+      }
+      const check = validatePublicUrl(nextUrl.toString());
+      if (!check.ok) {
+        return { status: 400, body: "", error: "redirect_ssrf_blocked" };
+      }
+      return boundedFetch(nextUrl.toString(), hops + 1);
+    }
     const text = await res.text();
     if (text.length > MAX_FETCH_BYTES) {
       return { status: res.status, body: text.slice(0, MAX_FETCH_BYTES), truncated: true };
@@ -341,6 +426,23 @@ export default {
         return jsonResponse(res.payload, res.status);
       }
       return jsonResponse({ ok: false, error: "Method not allowed." }, 405);
+    }
+    if (url.pathname === "/api/lint/mcp") {
+      if (request.method !== "POST") {
+        return jsonResponse({ ok: false, error: "Method not allowed. Use POST." }, 405);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload exceeds 16KB limit." }, 413);
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+      }
+      const result = lintMcpTools(body?.tools);
+      return jsonResponse(result, result.status);
     }
     return jsonResponse({ ok: false, error: "Not found." }, 404);
   },
