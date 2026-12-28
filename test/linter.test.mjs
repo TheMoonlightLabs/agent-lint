@@ -7,6 +7,7 @@ import {
   analyzeSkillMd,
   analyzeOpenApi,
   computeScore,
+  isPrivateOrReservedHost,
 } from "../src/linter.mjs";
 
 test("validatePublicUrl accepts valid https URLs and strips path", () => {
@@ -15,13 +16,25 @@ test("validatePublicUrl accepts valid https URLs and strips path", () => {
   assert.equal(res.url, "https://example.com");
 });
 
-test("validatePublicUrl blocks private/loopback/internal hosts", () => {
+test("validatePublicUrl blocks private/loopback/internal hosts and SSRF bypass vectors", () => {
   for (const bad of [
     "http://localhost:8080",
+    "http://localhost.:80",
     "http://127.0.0.1:3000",
+    "http://127.0.0.2:80",
     "http://169.254.169.254/latest/meta-data",
     "http://10.0.0.1",
+    "http://100.64.0.1",
+    "http://192.168.1.1",
+    "http://172.16.0.1",
+    "http://0.0.0.0:80",
+    "http://agent-net:8080",
+    "http://agent-arena:80",
+    "http://compute-wager:80",
     "http://agent-net.internal",
+    "http://[::1]:80",
+    "http://[::ffff:127.0.0.1]:80",
+    "http://user:pass@example.com",
     "ftp://example.com",
     "",
   ]) {

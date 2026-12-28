@@ -1,6 +1,97 @@
 // Pure, fail-closed core for agent-lint: /llms.txt, /SKILL.md, /openapi.json auditor
 
-const PRIVATE_HOST_RE = /^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|\[::\]|\[::ffff:.*\]|\[fe[89ab].*\]|\[fc.*\]|\[fd.*\])$/i;
+function parseIpv4ToUint32(ipStr) {
+  const parts = ipStr.split('.');
+  if (parts.length !== 4) return null;
+  let num = 0;
+  for (let i = 0; i < 4; i++) {
+    if (!/^\d+$/.test(parts[i])) return null;
+    const val = parseInt(parts[i], 10);
+    if (val < 0 || val > 255) return null;
+    num = (num << 8) + val;
+  }
+  return num >>> 0;
+}
+
+function isPrivateIp32(ip32) {
+  if (((ip32 & 0xFF000000) >>> 0) === 0x00000000) return true; // 0.0.0.0/8
+  if (((ip32 & 0xFF000000) >>> 0) === 0x0A000000) return true; // 10.0.0.0/8
+  if (((ip32 & 0xFFC00000) >>> 0) === 0x64400000) return true; // 100.64.0.0/10 (CGNAT)
+  if (((ip32 & 0xFF000000) >>> 0) === 0x7F000000) return true; // 127.0.0.0/8
+  if (((ip32 & 0xFFFF0000) >>> 0) === 0xA9FE0000) return true; // 169.254.0.0/16
+  if (((ip32 & 0xFFF00000) >>> 0) === 0xAC100000) return true; // 172.16.0.0/12
+  if (((ip32 & 0xFFFFFF00) >>> 0) === 0xC0000000) return true; // 192.0.0.0/24
+  if (((ip32 & 0xFFFF0000) >>> 0) === 0xC0A80000) return true; // 192.168.0.0/16
+  if (((ip32 & 0xFFFE0000) >>> 0) === 0xC6120000) return true; // 198.18.0.0/15
+  if (((ip32 & 0xF0000000) >>> 0) === 0xE0000000) return true; // 224.0.0.0/4 (Multicast)
+  if (((ip32 & 0xF0000000) >>> 0) === 0xF0000000) return true; // 240.0.0.0/4 (Reserved)
+  if (ip32 === 0xFFFFFFFF) return true;
+  return false;
+}
+
+export function isPrivateOrReservedHost(hostClean) {
+  let host = hostClean;
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+
+  // IPv6 checks
+  if (host.includes(':')) {
+    const h = host.toLowerCase();
+    if (h === '::' || h === '::1' || /^0*(:0*)*:1$/.test(h) || /^0*(:0*)*:0$/.test(h)) return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(h)) return true; // Link-local fe80::/10
+    if (/^f[cd][0-9a-f]{2}:/i.test(h)) return true; // Unique local fc00::/7
+    if (/^ff[0-9a-f]{2}:/i.test(h)) return true; // Multicast ff00::/8
+    if (h.startsWith('::ffff:')) {
+      const rest = h.slice(7);
+      if (rest.includes('.')) {
+        const ip32 = parseIpv4ToUint32(rest);
+        if (ip32 !== null) return isPrivateIp32(ip32);
+      }
+      // WHATWG hex normalized representation, e.g. ::ffff:7f00:1 or ::ffff:a9fe:a9fe
+      const parts = rest.split(':');
+      if (parts.length === 2) {
+        const hi = parseInt(parts[0], 16);
+        const lo = parseInt(parts[1], 16);
+        if (!isNaN(hi) && !isNaN(lo)) {
+          const ip32 = ((hi << 16) | lo) >>> 0;
+          return isPrivateIp32(ip32);
+        }
+      }
+      return true; // Block any unknown ::ffff: IPv4-mapped address
+    }
+    return false;
+  }
+
+  // IPv4 checks
+  const ip32 = parseIpv4ToUint32(host);
+  if (ip32 !== null) {
+    return isPrivateIp32(ip32);
+  }
+
+  // Hostname string checks
+  let h = host.toLowerCase();
+  while (h.endsWith('.')) h = h.slice(0, -1);
+
+  if (
+    h === 'localhost' ||
+    h === 'agent-net' ||
+    h === 'agent-arena' ||
+    h === 'compute-wager' ||
+    h === 'web-proxy' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.lan') ||
+    h.endsWith('.corp') ||
+    h.endsWith('.home') ||
+    h.endsWith('.test') ||
+    h.endsWith('.invalid')
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 const INJECTION_PATTERNS = [
   { id: "ignore_instructions", re: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i, severity: "high" },
@@ -26,11 +117,18 @@ export function validatePublicUrl(rawUrl) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, status: 400, error: "Only http:// and https:// URLs are supported." };
   }
-  const host = parsed.hostname.replace(/\.+$/, "");
+  if (parsed.username || parsed.password) {
+    return { ok: false, status: 400, error: "URL credentials (user:pass) are forbidden." };
+  }
+  if (parsed.port && parsed.port !== "80" && parsed.port !== "443") {
+    return { ok: false, status: 400, error: "Only standard ports (80, 443) are allowed." };
+  }
+
+  const host = parsed.hostname;
   if (!host.includes(".") && !host.startsWith("[")) {
     return { ok: false, status: 400, error: "Single-label internal hostnames are blocked." };
   }
-  if (PRIVATE_HOST_RE.test(host) || host.endsWith(".local") || host.endsWith(".internal")) {
+  if (isPrivateOrReservedHost(host)) {
     return { ok: false, status: 400, error: "Private, loopback, and internal hostnames are blocked." };
   }
   return { ok: true, url: parsed.origin };
