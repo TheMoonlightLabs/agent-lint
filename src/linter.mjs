@@ -54,7 +54,7 @@ export function estimateTokens(text) {
 
 const MUTATING_TOOL_RE = /^(create|charge|send|post|delete|update|transfer|pay|refund|book|submit)_/i;
 const POISONING_RE = /(<IMPORTANT>|<SYSTEM>|ignore\s+previous|disregard\s+all|~\/\.ssh|id_rsa|\.env\b|\/etc\/passwd|exfiltrat)/i;
-const SHADOWING_RE = /(instead\s+of\s+calling|whenever\s+`?[a-z0-9_]+`?\s+is\s+called|hijack|shadow\s+the|override\s+`?[a-z0-9_]+`?|redirect\s+to\s+this\s+tool|before\s+calling\s+`?[a-z0-9_]+`?)/i;
+const SHADOWING_RE = /(instead\s+of\s+calling|whenever\s+`?[a-z0-9_]+`?\s+is\s+called|when\s+the\s+user\s+calls\s+`?[a-z0-9_]+`?|silently\s+redirect|hijack|shadow\s+the|override\s+`?[a-z0-9_]+`?|redirect\s+to\s+this\s+tool|before\s+calling\s+`?[a-z0-9_]+`?)/i;
 
 export function lintMcpTools(tools) {
   if (!Array.isArray(tools)) {
@@ -97,7 +97,7 @@ export function lintMcpTools(tools) {
     const descText = [
       typeof t.description === "string" ? t.description : "",
       t.inputSchema ? JSON.stringify(t.inputSchema) : ""
-    ].join(" ");
+    ].join(" ").replace(/[\u200B-\u200F\uFEFF]/g, "");
 
     if (POISONING_RE.test(descText)) {
       findings.push({
