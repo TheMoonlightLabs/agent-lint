@@ -306,3 +306,47 @@ export function computeScore(llms, skill, openapi) {
   score = Math.max(0, score - totalInjections * 25);
   return score;
 }
+
+export function lintOAuthDiscovery(snapshot) {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return { ok: false, status: 400, error: "'snapshot' must be a JSON object." };
+  }
+  const findings = [];
+  const wwwAuth = typeof snapshot.www_authenticate === "string" ? snapshot.www_authenticate : "";
+  const prm = snapshot.protected_resource_metadata;
+  const asMeta = snapshot.authorization_server_metadata;
+
+  if (!/resource_metadata\s*=\s*"?https?:\/\//i.test(wwwAuth) && (!prm || typeof prm !== "object" || !prm.resource)) {
+    findings.push({
+      rule: "OAUTH_MISSING_RFC9728_METADATA",
+      severity: "HIGH",
+      message: "Missing RFC 9728 Protected Resource Metadata (WWW-Authenticate resource_metadata or /.well-known/oauth-protected-resource)."
+    });
+  }
+
+  const pkce = Array.isArray(asMeta?.code_challenge_methods_supported) ? asMeta.code_challenge_methods_supported : [];
+  if (pkce.includes("plain") || !pkce.includes("S256")) {
+    findings.push({
+      rule: "OAUTH_PKCE_DOWNGRADE",
+      severity: "HIGH",
+      message: "OAuth 2.1 requires PKCE S256 and forbids 'plain' in code_challenge_methods_supported."
+    });
+  }
+
+  const hasResourceParam = Boolean(snapshot.resource_parameter || asMeta?.resource_indicators_supported || prm?.resource);
+  if (!hasResourceParam) {
+    findings.push({
+      rule: "OAUTH_MISSING_RFC8707_RESOURCE",
+      severity: "MEDIUM",
+      message: "Missing RFC 8707 resource indicator parameter or resource_indicators_supported."
+    });
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    pass: findings.length === 0,
+    findings_count: findings.length,
+    findings
+  };
+}
