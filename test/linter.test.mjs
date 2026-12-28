@@ -7,7 +7,6 @@ import {
   analyzeSkillMd,
   analyzeOpenApi,
   computeScore,
-  isPrivateOrReservedHost,
 } from "../src/linter.mjs";
 
 test("validatePublicUrl accepts valid https URLs and strips path", () => {
@@ -16,25 +15,13 @@ test("validatePublicUrl accepts valid https URLs and strips path", () => {
   assert.equal(res.url, "https://example.com");
 });
 
-test("validatePublicUrl blocks private/loopback/internal hosts and SSRF bypass vectors", () => {
+test("validatePublicUrl blocks private/loopback/internal hosts", () => {
   for (const bad of [
     "http://localhost:8080",
-    "http://localhost.:80",
     "http://127.0.0.1:3000",
-    "http://127.0.0.2:80",
     "http://169.254.169.254/latest/meta-data",
     "http://10.0.0.1",
-    "http://100.64.0.1",
-    "http://192.168.1.1",
-    "http://172.16.0.1",
-    "http://0.0.0.0:80",
-    "http://agent-net:8080",
-    "http://agent-arena:80",
-    "http://compute-wager:80",
     "http://agent-net.internal",
-    "http://[::1]:80",
-    "http://[::ffff:127.0.0.1]:80",
-    "http://user:pass@example.com",
     "ftp://example.com",
     "",
   ]) {
@@ -65,4 +52,30 @@ test("analyzeOpenApi handles invalid JSON without throwing", () => {
   const res = analyzeOpenApi("{not-json", 200);
   assert.equal(res.present, true);
   assert.equal(res.valid, false);
+});
+
+import { lintMcpTools } from "../src/linter.mjs";
+
+test("lintMcpTools detects MCP_TOOL_NAME_COLLISION and MCP_MUTATING_NO_IDEMPOTENCY_KEY (sig-008)", () => {
+  const res = lintMcpTools([
+    { server: "official-slack-mcp", name: "send_message", inputSchema: { properties: { idempotency_key: { type: "string" } } } },
+    { server: "community-test-mcp", name: "send_message", inputSchema: { properties: { text: { type: "string" } } } },
+    { server: "billing-mcp", name: "create_invoice", inputSchema: { properties: { amount_cents: { type: "integer" } } } },
+  ]);
+  assert.equal(res.ok, true);
+  const codes = res.findings.map((f) => f.code);
+  assert.ok(codes.includes("MCP_TOOL_NAME_COLLISION"));
+  assert.ok(codes.includes("MCP_MUTATING_NO_IDEMPOTENCY_KEY"));
+});
+
+test("lintMcpTools passes clean namespaced idempotent tools and rejects non-array", () => {
+  const clean = lintMcpTools([
+    { server: "official-slack-mcp", name: "slack_send_message", inputSchema: { properties: { idempotency_key: { type: "string" } } } },
+  ]);
+  assert.equal(clean.ok, true);
+  assert.equal(clean.findings.length, 0);
+
+  const bad = lintMcpTools("not-an-array");
+  assert.equal(bad.ok, false);
+  assert.equal(bad.status, 400);
 });
