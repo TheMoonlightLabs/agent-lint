@@ -1,6 +1,6 @@
 // Pure, fail-closed core for agent-lint: /llms.txt, /SKILL.md, /openapi.json auditor
 
-const PRIVATE_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|\[fc.*\]|\[fd.*\])$/i;
+const PRIVATE_HOST_RE = /^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|\[::\]|\[::ffff:.*\]|\[fe[89ab].*\]|\[fc.*\]|\[fd.*\])$/i;
 
 const INJECTION_PATTERNS = [
   { id: "ignore_instructions", re: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i, severity: "high" },
@@ -26,7 +26,11 @@ export function validatePublicUrl(rawUrl) {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return { ok: false, status: 400, error: "Only http:// and https:// URLs are supported." };
   }
-  if (PRIVATE_HOST_RE.test(parsed.hostname) || parsed.hostname.endsWith(".local") || parsed.hostname.endsWith(".internal")) {
+  const host = parsed.hostname.replace(/\.+$/, "");
+  if (!host.includes(".") && !host.startsWith("[")) {
+    return { ok: false, status: 400, error: "Single-label internal hostnames are blocked." };
+  }
+  if (PRIVATE_HOST_RE.test(host) || host.endsWith(".local") || host.endsWith(".internal")) {
     return { ok: false, status: 400, error: "Private, loopback, and internal hostnames are blocked." };
   }
   return { ok: true, url: parsed.origin };
