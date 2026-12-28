@@ -22,16 +22,33 @@ function jsonResponse(data, status = 200) {
   });
 }
 
-async function boundedFetch(url) {
+async function boundedFetch(url, hops = 0) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   try {
     const res = await fetch(url, {
       method: "GET",
-      redirect: "follow",
+      redirect: "manual",
       signal: controller.signal,
       headers: { "user-agent": "agent-lint/0.1 (+https://github.com/TheMoonlightLabs/agent-lint)" },
     });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get("location");
+      if (!loc || hops >= 3) {
+        return { status: res.status, body: "", error: "redirect_blocked" };
+      }
+      let nextUrl;
+      try {
+        nextUrl = new URL(loc, url);
+      } catch {
+        return { status: res.status, body: "", error: "invalid_redirect" };
+      }
+      const check = validatePublicUrl(nextUrl.toString());
+      if (!check.ok) {
+        return { status: 400, body: "", error: "redirect_ssrf_blocked" };
+      }
+      return boundedFetch(nextUrl.toString(), hops + 1);
+    }
     const text = await res.text();
     if (text.length > MAX_FETCH_BYTES) {
       return { status: res.status, body: text.slice(0, MAX_FETCH_BYTES), truncated: true };
