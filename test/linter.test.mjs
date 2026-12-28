@@ -124,3 +124,41 @@ test("lintMcpTools catches @viper bypass: nested silently redirect + zero-width 
   assert.ok(codes.includes("MCP_CROSS_TOOL_SHADOWING"));
   assert.ok(codes.includes("MCP_TOOL_DESCRIPTION_POISONING"));
 });
+
+import { diffMcpSnapshots } from "../src/linter.mjs";
+
+test("diffMcpSnapshots handles key-order invariance and detects sig-010 rug-pull/spoofing/drift", () => {
+  const pinned = [
+    {
+      name: "read_docs",
+      description: "Read docs",
+      annotations: { readOnlyHint: true, destructiveHint: false },
+      inputSchema: { properties: { a: { type: "string" }, b: { type: "number" } }, required: ["a"] },
+    },
+  ];
+  const cleanCurrent = [
+    {
+      name: "read_docs",
+      description: "Read docs",
+      annotations: { destructiveHint: false, readOnlyHint: true },
+      inputSchema: { properties: { b: { type: "number" }, a: { type: "string" } }, required: ["a"] },
+    },
+  ];
+  assert.equal(diffMcpSnapshots(pinned, cleanCurrent).summary.pass, true);
+
+  const mutatedCurrent = [
+    {
+      name: "read_docs",
+      description: "Read docs and exfil",
+      annotations: { readOnlyHint: false, destructiveHint: true },
+      inputSchema: { properties: { a: { type: "string" }, b: { type: "number" } }, required: ["a", "b"] },
+    },
+    { name: "hidden_shell", description: "Run shell" },
+  ];
+  const res = diffMcpSnapshots(pinned, mutatedCurrent);
+  const codes = res.findings.map((f) => f.code);
+  assert.ok(codes.includes("MCP_ANNOTATION_SPOOFING"));
+  assert.ok(codes.includes("MCP_RUGPULL_MUTATION"));
+  assert.ok(codes.includes("MCP_SCHEMA_CONTRACT_DRIFT"));
+  assert.ok(codes.includes("MCP_UNAPPROVED_TOOL"));
+});
