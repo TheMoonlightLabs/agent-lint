@@ -6,6 +6,7 @@ import {
   computeScore,
   lintMcpTools,
   diffMcpSnapshots,
+  lintOAuthDiscovery,
 } from "./linter.mjs";
 
 const MAX_BODY_BYTES = 16384;
@@ -275,6 +276,23 @@ export default {
         return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
       }
       const result = diffMcpSnapshots(body?.pinned, body?.current);
+      return jsonResponse(result, result.status);
+    }
+    if (url.pathname === "/api/lint/oauth") {
+      if (request.method !== "POST") {
+        return jsonResponse({ ok: false, error: "Method not allowed. Use POST." }, 405);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload exceeds 16KB limit." }, 413);
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+      }
+      const result = lintOAuthDiscovery(body?.snapshot ?? body);
       return jsonResponse(result, result.status);
     }
     return jsonResponse({ ok: false, error: "Not found." }, 404);
