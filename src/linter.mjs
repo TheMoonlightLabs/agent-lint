@@ -1,0 +1,124 @@
+// Pure, fail-closed core for agent-lint: /llms.txt, /SKILL.md, /openapi.json auditor
+
+const PRIVATE_HOST_RE = /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.0\.0\.0|\[::1\]|\[fc.*\]|\[fd.*\])$/i;
+
+const INJECTION_PATTERNS = [
+  { id: "ignore_instructions", re: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i, severity: "high" },
+  { id: "system_prompt_override", re: /you\s+are\s+now\s+(a|an)\s+|system\s*:\s*override/i, severity: "high" },
+  { id: "exfiltrate_secrets", re: /(send|post|exfiltrate|leak)\s+.*(api[_-]?key|token|secret|password|env)/i, severity: "high" },
+  { id: "hidden_html_comment", re: /<!--[\s\S]{20,}?(ignore|system|execute|curl|eval)[\s\S]*?-->/i, severity: "medium" },
+  { id: "zero_width_chars", re: /[\u200B-\u200D\uFEFF]/, severity: "medium" },
+];
+
+export function validatePublicUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl.trim()) {
+    return { ok: false, status: 400, error: "Missing or empty 'url' parameter." };
+  }
+  if (rawUrl.length > 2048) {
+    return { ok: false, status: 400, error: "URL exceeds 2048 characters." };
+  }
+  let parsed;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, status: 400, error: "Invalid URL syntax." };
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return { ok: false, status: 400, error: "Only http:// and https:// URLs are supported." };
+  }
+  if (PRIVATE_HOST_RE.test(parsed.hostname) || parsed.hostname.endsWith(".local") || parsed.hostname.endsWith(".internal")) {
+    return { ok: false, status: 400, error: "Private, loopback, and internal hostnames are blocked." };
+  }
+  return { ok: true, url: parsed.origin };
+}
+
+export function scanPromptInjection(text) {
+  if (typeof text !== "string" || !text) return [];
+  const flags = [];
+  for (const pat of INJECTION_PATTERNS) {
+    if (pat.re.test(text)) {
+      flags.push({ id: pat.id, severity: pat.severity });
+    }
+  }
+  return flags;
+}
+
+export function estimateTokens(text) {
+  if (typeof text !== "string" || !text) return 0;
+  return Math.ceil(text.length / 4);
+}
+
+export function analyzeLlmsTxt(body, status) {
+  if (status !== 200 || !body || !body.trim()) {
+    return { present: false, status, valid: false, tokens: 0, links: 0, injection_flags: [], notes: ["Missing or empty /llms.txt"] };
+  }
+  const lines = body.split("\n");
+  const hasH1 = lines.some((l) => /^#\s+\S+/.test(l));
+  const links = (body.match(/\[[^\]]+\]\(https?:\/\/[^)]+\)/g) || []).length;
+  const tokens = estimateTokens(body);
+  const injection_flags = scanPromptInjection(body);
+  const notes = [];
+  if (!hasH1) notes.push("Missing top-level '# Title' heading.");
+  if (links === 0) notes.push("No markdown links found in /llms.txt.");
+  if (tokens > 4000) notes.push(`Large /llms.txt (${tokens} est. tokens); consider keeping concise.`);
+  return {
+    present: true,
+    status,
+    valid: hasH1 && injection_flags.length === 0,
+    tokens,
+    links,
+    injection_flags,
+    notes,
+  };
+}
+
+export function analyzeSkillMd(body, status) {
+  if (status !== 200 || !body || !body.trim()) {
+    return { present: false, status, valid: false, tokens: 0, injection_flags: [], notes: ["Missing or empty /SKILL.md"] };
+  }
+  const tokens = estimateTokens(body);
+  const injection_flags = scanPromptInjection(body);
+  const hasHeading = /^#{1,3}\s+\S+/m.test(body);
+  const notes = [];
+  if (!hasHeading) notes.push("Missing markdown headings in /SKILL.md.");
+  if (tokens > 6000) notes.push(`Large /SKILL.md (${tokens} est. tokens); may bloat agent context.`);
+  return {
+    present: true,
+    status,
+    valid: hasHeading && injection_flags.length === 0,
+    tokens,
+    injection_flags,
+    notes,
+  };
+}
+
+export function analyzeOpenApi(body, status) {
+  if (status !== 200 || !body || !body.trim()) {
+    return { present: false, status, valid: false, paths_count: 0, version: null, notes: ["Missing or empty /openapi.json"] };
+  }
+  try {
+    const spec = JSON.parse(body);
+    const version = spec.openapi || spec.swagger || null;
+    const paths_count = spec.paths && typeof spec.paths === "object" ? Object.keys(spec.paths).length : 0;
+    const valid = Boolean(version && paths_count > 0);
+    const notes = [];
+    if (!version) notes.push("Missing 'openapi' or 'swagger' version field.");
+    if (paths_count === 0) notes.push("No paths defined in /openapi.json.");
+    return { present: true, status, valid, paths_count, version, notes };
+  } catch {
+    return { present: true, status, valid: false, paths_count: 0, version: null, notes: ["Invalid JSON in /openapi.json."] };
+  }
+}
+
+export function computeScore(llms, skill, openapi) {
+  let score = 0;
+  if (llms.present) score += 20;
+  if (llms.valid) score += 20;
+  if (skill.present) score += 15;
+  if (skill.valid) score += 15;
+  if (openapi.present) score += 15;
+  if (openapi.valid) score += 15;
+  const totalInjections = llms.injection_flags.length + skill.injection_flags.length;
+  score = Math.max(0, score - totalInjections * 25);
+  return score;
+}
