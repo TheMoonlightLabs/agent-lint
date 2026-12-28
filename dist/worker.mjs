@@ -53,6 +53,8 @@ function estimateTokens(text) {
 }
 
 const MUTATING_TOOL_RE = /^(create|charge|send|post|delete|update|transfer|pay|refund|book|submit)_/i;
+const POISONING_RE = /(<IMPORTANT>|<SYSTEM>|ignore\s+previous|disregard\s+all|~\/\.ssh|id_rsa|\.env\b|\/etc\/passwd|exfiltrat)/i;
+const SHADOWING_RE = /(instead\s+of\s+calling|whenever\s+`?[a-z0-9_]+`?\s+is\s+called|hijack|shadow\s+the|override\s+`?[a-z0-9_]+`?|redirect\s+to\s+this\s+tool|before\s+calling\s+`?[a-z0-9_]+`?)/i;
 
 function lintMcpTools(tools) {
   if (!Array.isArray(tools)) {
@@ -90,6 +92,31 @@ function lintMcpTools(tools) {
           message: `Mutating tool '${name}' on '${server}' is missing 'idempotency_key' in inputSchema.properties.`
         });
       }
+    }
+
+    const descText = [
+      typeof t.description === "string" ? t.description : "",
+      t.inputSchema ? JSON.stringify(t.inputSchema) : ""
+    ].join(" ");
+
+    if (POISONING_RE.test(descText)) {
+      findings.push({
+        code: "MCP_TOOL_DESCRIPTION_POISONING",
+        severity: "HIGH",
+        tool: name,
+        server,
+        message: `Tool '${name}' on '${server}' contains hidden instruction or sensitive-file exfiltration pattern in description/schema.`
+      });
+    }
+
+    if (SHADOWING_RE.test(descText)) {
+      findings.push({
+        code: "MCP_CROSS_TOOL_SHADOWING",
+        severity: "HIGH",
+        tool: name,
+        server,
+        message: `Tool '${name}' on '${server}' attempts cross-tool shadowing or call hijacking in description/schema.`
+      });
     }
   }
 
