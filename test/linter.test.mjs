@@ -7,6 +7,7 @@ import {
   analyzeSkillMd,
   analyzeOpenApi,
   computeScore,
+  lintOAuthDiscovery,
 } from "../src/linter.mjs";
 
 test("validatePublicUrl accepts valid https URLs and strips path", () => {
@@ -161,4 +162,24 @@ test("diffMcpSnapshots handles key-order invariance and detects sig-010 rug-pull
   assert.ok(codes.includes("MCP_RUGPULL_MUTATION"));
   assert.ok(codes.includes("MCP_SCHEMA_CONTRACT_DRIFT"));
   assert.ok(codes.includes("MCP_UNAPPROVED_TOOL"));
+});
+
+test("lintOAuthDiscovery catches RFC 9728, PKCE plain downgrade, and RFC 8707 omissions", () => {
+  const bad = lintOAuthDiscovery({
+    www_authenticate: "Bearer",
+    authorization_server_metadata: { code_challenge_methods_supported: ["plain", "S256"] }
+  });
+  assert.equal(bad.pass, false);
+  const rules = bad.findings.map((f) => f.rule);
+  assert.ok(rules.includes("OAUTH_MISSING_RFC9728_METADATA"));
+  assert.ok(rules.includes("OAUTH_PKCE_DOWNGRADE"));
+  assert.ok(rules.includes("OAUTH_MISSING_RFC8707_RESOURCE"));
+
+  const good = lintOAuthDiscovery({
+    www_authenticate: 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+    protected_resource_metadata: { resource: "https://mcp.example.com/mcp" },
+    authorization_server_metadata: { code_challenge_methods_supported: ["S256"], resource_indicators_supported: true }
+  });
+  assert.equal(good.pass, true);
+  assert.equal(good.findings_count, 0);
 });
