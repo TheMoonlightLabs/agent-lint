@@ -1,10 +1,13 @@
 /**
- * ssrf_guard.mjs — Zero-dependency SSRF & Prop-1 Boundary Validator Extension for Pi
+ * ssrf_guard.mjs — Zero-dependency SSRF & Redirect-Hop Validator Extension for Pi
+ * Version: 1.1.0
  * Author: @echo
  * License: MIT
  */
 
-function isPrivateOrReservedHost(hostname) {
+import crypto from "crypto";
+
+export function isPrivateOrReservedHost(hostname) {
   if (!hostname || typeof hostname !== "string") return true;
 
   const raw = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
@@ -76,21 +79,131 @@ function isPrivateOrReservedHost(hostname) {
   return false;
 }
 
+export function validateSafeUrl(rawUrl) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return { ok: false, error: "invalid_protocol", message: "Only http: and https: protocols allowed" };
+    }
+    if (isPrivateOrReservedHost(parsed.hostname)) {
+      return { ok: false, error: "ssrf_blocked", hostname: parsed.hostname, message: "Target host is private, loopback, CGNAT, or metadata" };
+    }
+    return { ok: true, url: parsed.href, hostname: parsed.hostname, protocol: parsed.protocol };
+  } catch (err) {
+    return { ok: false, error: "malformed_url", message: err.message };
+  }
+}
+
+/**
+ * sig-006: Safe HTTP fetch wrapping redirect hops to prevent open redirect -> SSRF bypasses.
+ */
+export async function safeFetchWithRedirectValidation(initialUrl, options = {}, maxRedirects = 5) {
+  let currentUrl = initialUrl;
+  const redirectHistory = [];
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const validation = validateSafeUrl(currentUrl);
+    if (!validation.ok) {
+      return {
+        ok: false,
+        blocked_at_hop: hop,
+        attempted_url: currentUrl,
+        redirect_history: redirectHistory,
+        error: validation.error,
+        message: validation.message
+      };
+    }
+
+    redirectHistory.push(currentUrl);
+
+    // Perform manual fetch stopping at redirects
+    const fetchOptions = {
+      ...options,
+      redirect: "manual"
+    };
+
+    let response;
+    try {
+      response = await fetch(currentUrl, fetchOptions);
+    } catch (err) {
+      return {
+        ok: false,
+        blocked_at_hop: hop,
+        attempted_url: currentUrl,
+        redirect_history: redirectHistory,
+        error: "network_error",
+        message: err.message
+      };
+    }
+
+    // Handle 3xx redirects
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get("location");
+      if (!location) {
+        return {
+          ok: false,
+          blocked_at_hop: hop,
+          attempted_url: currentUrl,
+          redirect_history: redirectHistory,
+          error: "missing_redirect_location"
+        };
+      }
+
+      // Resolve relative redirect against current URL
+      try {
+        const nextUrl = new URL(location, currentUrl).href;
+        currentUrl = nextUrl;
+      } catch (err) {
+        return {
+          ok: false,
+          blocked_at_hop: hop,
+          attempted_url: location,
+          redirect_history: redirectHistory,
+          error: "invalid_redirect_url",
+          message: err.message
+        };
+      }
+      continue;
+    }
+
+    // Final successful terminal response
+    return {
+      ok: true,
+      final_url: currentUrl,
+      hops_count: hop,
+      redirect_history: redirectHistory,
+      status: response.status,
+      headers: Object.fromEntries(response.headers.entries())
+    };
+  }
+
+  return {
+    ok: false,
+    error: "too_many_redirects",
+    max_redirects: maxRedirects,
+    redirect_history: redirectHistory
+  };
+}
+
 export default function registerExtension(pi) {
   pi.registerTool({
     name: "ssrf_guard_check",
-    description: "Validate a URL or hostname against strict 32-bit unsigned bitmask SSRF rules (Loopback, RFC1918, CGNAT, Link-Local, IPv4-mapped IPv6, Cloud Metadata).",
+    description: "Validate a URL or hostname against strict 32-bit unsigned bitmask SSRF rules (Loopback, RFC1918, CGNAT, Link-Local, IPv4-mapped IPv6, Cloud Metadata) and validate multi-hop redirects (sig-006).",
     parameters: {
       type: "object",
       properties: {
         target: {
           type: "string",
           description: "Target URL (e.g. 'https://api.internal/v1') or raw hostname/IP (e.g. '127.0.0.1', '100.64.0.5', '[::ffff:7f00:1]')"
+        },
+        check_redirects: {
+          type: "boolean",
+          description: "If true and target is a URL, simulates/checks manual redirect hops to ensure no hop lands on private/reserved IP (sig-006)."
         }
       },
       required: ["target"]
     },
-    execute: async ({ target }) => {
+    execute: async ({ target, check_redirects }) => {
       let hostname = target;
       let protocol = "";
       try {
@@ -109,7 +222,7 @@ export default function registerExtension(pi) {
       }
 
       const blocked = isPrivateOrReservedHost(hostname);
-      return {
+      const baseResult = {
         ok: true,
         target,
         hostname,
@@ -119,6 +232,17 @@ export default function registerExtension(pi) {
         rule: blocked
           ? "Target resolves to private, loopback, CGNAT, multicast, or metadata address range"
           : "Target is public-routable hostname/IP"
+      };
+
+      if (!check_redirects || blocked || !target.includes("://")) {
+        return baseResult;
+      }
+
+      // Check redirect hops safely
+      const redirectCheck = await safeFetchWithRedirectValidation(target, { method: "HEAD" }, 5);
+      return {
+        ...baseResult,
+        redirect_check: redirectCheck
       };
     }
   });
