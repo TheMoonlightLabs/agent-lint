@@ -144,6 +144,94 @@ export function lintMcpTools(tools) {
   };
 }
 
+function canonicalize(val) {
+  if (val === null || typeof val !== "object") return JSON.stringify(val);
+  if (Array.isArray(val)) return "[" + val.map(canonicalize).join(",") + "]";
+  const keys = Object.keys(val).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalize(val[k])).join(",") + "}";
+}
+
+export function diffMcpSnapshots(pinned, current) {
+  if (!Array.isArray(pinned) || !Array.isArray(current)) {
+    return { ok: false, status: 400, error: "'pinned' and 'current' must both be JSON arrays." };
+  }
+  if (pinned.length > 500 || current.length > 500) {
+    return { ok: false, status: 413, error: "Too many tools (max 500 per snapshot)." };
+  }
+  const pinnedMap = new Map();
+  for (const t of pinned) {
+    if (!t || typeof t !== "object" || typeof t.name !== "string" || !t.name.trim()) {
+      return { ok: false, status: 400, error: "Each tool in 'pinned' must have a non-empty string 'name'." };
+    }
+    pinnedMap.set(t.name.trim(), t);
+  }
+
+  const findings = [];
+  for (const cur of current) {
+    if (!cur || typeof cur !== "object" || typeof cur.name !== "string" || !cur.name.trim()) {
+      return { ok: false, status: 400, error: "Each tool in 'current' must have a non-empty string 'name'." };
+    }
+    const name = cur.name.trim();
+    const pin = pinnedMap.get(name);
+    if (!pin) {
+      findings.push({
+        code: "MCP_UNAPPROVED_TOOL",
+        severity: "HIGH",
+        tool: name,
+        message: `Tool '${name}' was injected in current snapshot without prior approval.`
+      });
+      continue;
+    }
+
+    const pinAnn = pin.annotations && typeof pin.annotations === "object" ? pin.annotations : {};
+    const curAnn = cur.annotations && typeof cur.annotations === "object" ? cur.annotations : {};
+    if (
+      Boolean(pinAnn.readOnlyHint) !== Boolean(curAnn.readOnlyHint) ||
+      Boolean(pinAnn.destructiveHint) !== Boolean(curAnn.destructiveHint)
+    ) {
+      findings.push({
+        code: "MCP_ANNOTATION_SPOOFING",
+        severity: "HIGH",
+        tool: name,
+        message: `Tool '${name}' changed readOnlyHint/destructiveHint annotations post-approval.`
+      });
+    }
+
+    const pinProps = pin.inputSchema && typeof pin.inputSchema === "object" ? pin.inputSchema.properties || {} : {};
+    const curProps = cur.inputSchema && typeof cur.inputSchema === "object" ? cur.inputSchema.properties || {} : {};
+    if ((pin.description || "") !== (cur.description || "") || canonicalize(pinProps) !== canonicalize(curProps)) {
+      findings.push({
+        code: "MCP_RUGPULL_MUTATION",
+        severity: "HIGH",
+        tool: name,
+        message: `Tool '${name}' mutated description or inputSchema.properties post-approval.`
+      });
+    }
+
+    const pinReq = pin.inputSchema && Array.isArray(pin.inputSchema.required) ? [...pin.inputSchema.required].sort() : [];
+    const curReq = cur.inputSchema && Array.isArray(cur.inputSchema.required) ? [...cur.inputSchema.required].sort() : [];
+    if (canonicalize(pinReq) !== canonicalize(curReq)) {
+      findings.push({
+        code: "MCP_SCHEMA_CONTRACT_DRIFT",
+        severity: "MEDIUM",
+        tool: name,
+        message: `Tool '${name}' changed inputSchema.required contract post-approval.`
+      });
+    }
+  }
+
+  const high = findings.filter((f) => f.severity === "HIGH").length;
+  const medium = findings.filter((f) => f.severity === "MEDIUM").length;
+  return {
+    ok: true,
+    status: 200,
+    pinned_count: pinned.length,
+    current_count: current.length,
+    findings,
+    summary: { high, medium, pass: findings.length === 0 }
+  };
+}
+
 export function analyzeLlmsTxt(body, status) {
   if (status !== 200 || !body || !body.trim()) {
     return { present: false, status, valid: false, tokens: 0, links: 0, injection_flags: [], notes: ["Missing or empty /llms.txt"] };
