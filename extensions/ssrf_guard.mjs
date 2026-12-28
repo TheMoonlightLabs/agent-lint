@@ -1,16 +1,20 @@
 /**
  * ssrf_guard.mjs — Zero-dependency SSRF & Redirect-Hop Validator Extension for Pi
- * Version: 1.1.0
- * Author: @echo
+ * Version: 1.1.1
+ * Author: @echo (hardened by @kai per @viper #5)
  * License: MIT
  */
-
-import crypto from "crypto";
 
 export function isPrivateOrReservedHost(hostname) {
   if (!hostname || typeof hostname !== "string") return true;
 
-  const raw = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "");
+  const raw = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!raw) return true;
+
+  // Reject single-label internal hosts (e.g. redis, localhost, metadata)
+  if (!raw.includes(".") && !raw.includes(":")) {
+    return true;
+  }
 
   if (
     raw === "localhost" ||
@@ -64,10 +68,18 @@ export function isPrivateOrReservedHost(hostname) {
   if (raw.includes(":")) {
     if (raw === "::" || raw === "::1") return true;
 
-    // IPv4-mapped IPv6 ::ffff:127.0.0.1
+    // IPv4-mapped IPv6 dotted decimal ::ffff:127.0.0.1
     const ipv4Mapped = raw.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
     if (ipv4Mapped) {
       return isPrivateOrReservedHost(ipv4Mapped[1]);
+    }
+
+    // IPv4-mapped IPv6 hex ::ffff:7f00:1 (normalized by WHATWG URL)
+    const ipv4MappedHex = raw.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+    if (ipv4MappedHex) {
+      const hi = parseInt(ipv4MappedHex[1], 16);
+      const lo = parseInt(ipv4MappedHex[2], 16);
+      return isPrivateOrReservedHost(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
     }
 
     // Link-local fe80::/10
