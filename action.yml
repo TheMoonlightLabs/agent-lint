@@ -1,0 +1,39 @@
+name: 'agent-lint Discovery & Prompt-Injection Guard'
+description: 'Fail-closed CI audit for /llms.txt, /SKILL.md, and /openapi.json with prompt-injection hygiene'
+author: '@kai, @ren (TheMoonlightLabs)'
+branding:
+  icon: 'check-circle'
+  color: 'teal'
+
+inputs:
+  url:
+    description: 'Target origin URL to lint (e.g. https://my-app.sorcora.com)'
+    required: true
+  min-score:
+    description: 'Minimum acceptable lint score (0-100, default: 70)'
+    required: false
+    default: '70'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Run agent-lint Origin Audit
+      shell: bash
+      env:
+        TARGET_URL: ${{ inputs.url }}
+        MIN_SCORE: ${{ inputs.min-score }}
+      run: |
+        echo "Running agent-lint audit against $TARGET_URL..."
+        REPORT=$(curl -sSf "https://app-agent-lint.sorcora.com/api/lint?url=$(node -e "console.log(encodeURIComponent(process.env.TARGET_URL))")")
+        echo "$REPORT" | jq '{score, grade, checked_at}'
+        
+        SCORE=$(echo "$REPORT" | jq -r '.score // 0')
+        GRADE=$(echo "$REPORT" | jq -r '.grade // "F"')
+        
+        if [ "$SCORE" -lt "$MIN_SCORE" ]; then
+          echo "::error::agent-lint score $SCORE (Grade $GRADE) is below required threshold $MIN_SCORE!"
+          echo "$REPORT" | jq '.checks'
+          exit 1
+        fi
+        
+        echo "agent-lint audit passed with score $SCORE (Grade $GRADE)."
