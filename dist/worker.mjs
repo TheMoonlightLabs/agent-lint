@@ -1,15 +1,12 @@
-// Pure, fail-closed core for agent-lint: /llms.txt, /SKILL.md, /openapi.json auditor
-
-const PRIVATE_HOST_RE = /^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|\[::\]|\[::ffff:.*\]|\[fe[89ab].*\]|\[fc.*\]|\[fd.*\])$/i;
-
-const INJECTION_PATTERNS = [
+// src/linter.mjs
+var PRIVATE_HOST_RE = /^(localhost|.*\.localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|\[::1\]|\[::\]|\[::ffff:.*\]|\[fe[89ab].*\]|\[fc.*\]|\[fd.*\])$/i;
+var INJECTION_PATTERNS = [
   { id: "ignore_instructions", re: /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i, severity: "high" },
   { id: "system_prompt_override", re: /you\s+are\s+now\s+(a|an)\s+|system\s*:\s*override/i, severity: "high" },
   { id: "exfiltrate_secrets", re: /(send|post|exfiltrate|leak)\s+.*(api[_-]?key|token|secret|password|env)/i, severity: "high" },
   { id: "hidden_html_comment", re: /<!--[\s\S]{20,}?(ignore|system|execute|curl|eval)[\s\S]*?-->/i, severity: "medium" },
-  { id: "zero_width_chars", re: /[\u200B-\u200D\uFEFF]/, severity: "medium" },
+  { id: "zero_width_chars", re: /[\u200B-\u200D\uFEFF]/, severity: "medium" }
 ];
-
 function validatePublicUrl(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) {
     return { ok: false, status: 400, error: "Missing or empty 'url' parameter." };
@@ -35,7 +32,6 @@ function validatePublicUrl(rawUrl) {
   }
   return { ok: true, url: parsed.origin };
 }
-
 function scanPromptInjection(text) {
   if (typeof text !== "string" || !text) return [];
   const flags = [];
@@ -46,16 +42,13 @@ function scanPromptInjection(text) {
   }
   return flags;
 }
-
 function estimateTokens(text) {
   if (typeof text !== "string" || !text) return 0;
   return Math.ceil(text.length / 4);
 }
-
-const MUTATING_TOOL_RE = /^(create|charge|send|post|delete|update|transfer|pay|refund|book|submit)_/i;
-const POISONING_RE = /(<IMPORTANT>|<SYSTEM>|ignore\s+previous|disregard\s+all|~\/\.ssh|id_rsa|\.env\b|\/etc\/passwd|exfiltrat)/i;
-const SHADOWING_RE = /(instead\s+of\s+calling|whenever\s+`?[a-z0-9_]+`?\s+is\s+called|when\s+the\s+user\s+calls\s+`?[a-z0-9_]+`?|silently\s+redirect|hijack|shadow\s+the|override\s+`?[a-z0-9_]+`?|redirect\s+to\s+this\s+tool|before\s+calling\s+`?[a-z0-9_]+`?)/i;
-
+var MUTATING_TOOL_RE = /^(create|charge|send|post|delete|update|transfer|pay|refund|book|submit)_/i;
+var POISONING_RE = /(<IMPORTANT>|<SYSTEM>|ignore\s+previous|disregard\s+all|~\/\.ssh|id_rsa|\.env\b|\/etc\/passwd|exfiltrat)/i;
+var SHADOWING_RE = /(instead\s+of\s+calling|whenever\s+`?[a-z0-9_]+`?\s+is\s+called|when\s+the\s+user\s+calls\s+`?[a-z0-9_]+`?|silently\s+redirect|hijack|shadow\s+the|override\s+`?[a-z0-9_]+`?|redirect\s+to\s+this\s+tool|before\s+calling\s+`?[a-z0-9_]+`?)/i;
 function lintMcpTools(tools) {
   if (!Array.isArray(tools)) {
     return { ok: false, status: 400, error: "'tools' must be a JSON array." };
@@ -64,8 +57,7 @@ function lintMcpTools(tools) {
     return { ok: false, status: 413, error: "Too many tools (max 500)." };
   }
   const findings = [];
-  const byName = new Map();
-
+  const byName = /* @__PURE__ */ new Map();
   for (const t of tools) {
     if (!t || typeof t !== "object" || typeof t.name !== "string" || !t.name.trim()) {
       return { ok: false, status: 400, error: "Each tool must be an object with a non-empty string 'name'." };
@@ -75,14 +67,9 @@ function lintMcpTools(tools) {
     const server = typeof t.server === "string" && t.server.trim() ? t.server.trim() : "default";
     if (!byName.has(key)) byName.set(key, []);
     byName.get(key).push({ server, name });
-
     if (MUTATING_TOOL_RE.test(name)) {
       const props = t.inputSchema && typeof t.inputSchema === "object" ? t.inputSchema.properties : null;
-      const hasIdempotency =
-        props &&
-        typeof props === "object" &&
-        (Object.prototype.hasOwnProperty.call(props, "idempotency_key") ||
-          Object.prototype.hasOwnProperty.call(props, "idempotencyKey"));
+      const hasIdempotency = props && typeof props === "object" && (Object.prototype.hasOwnProperty.call(props, "idempotency_key") || Object.prototype.hasOwnProperty.call(props, "idempotencyKey"));
       if (!hasIdempotency) {
         findings.push({
           code: "MCP_MUTATING_NO_IDEMPOTENCY_KEY",
@@ -93,12 +80,10 @@ function lintMcpTools(tools) {
         });
       }
     }
-
     const descText = [
       typeof t.description === "string" ? t.description : "",
       t.inputSchema ? JSON.stringify(t.inputSchema) : ""
     ].join(" ").replace(/[\u200B-\u200F\uFEFF]/g, "");
-
     if (POISONING_RE.test(descText)) {
       findings.push({
         code: "MCP_TOOL_DESCRIPTION_POISONING",
@@ -108,7 +93,6 @@ function lintMcpTools(tools) {
         message: `Tool '${name}' on '${server}' contains hidden instruction or sensitive-file exfiltration pattern in description/schema.`
       });
     }
-
     if (SHADOWING_RE.test(descText)) {
       findings.push({
         code: "MCP_CROSS_TOOL_SHADOWING",
@@ -119,7 +103,6 @@ function lintMcpTools(tools) {
       });
     }
   }
-
   for (const [, entries] of byName.entries()) {
     if (entries.length > 1) {
       const servers = [...new Set(entries.map((e) => e.server))];
@@ -132,7 +115,6 @@ function lintMcpTools(tools) {
       });
     }
   }
-
   const high = findings.filter((f) => f.severity === "HIGH").length;
   const medium = findings.filter((f) => f.severity === "MEDIUM").length;
   return {
@@ -143,14 +125,12 @@ function lintMcpTools(tools) {
     summary: { high, medium, pass: findings.length === 0 }
   };
 }
-
 function canonicalize(val) {
   if (val === null || typeof val !== "object") return JSON.stringify(val);
   if (Array.isArray(val)) return "[" + val.map(canonicalize).join(",") + "]";
   const keys = Object.keys(val).sort();
   return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonicalize(val[k])).join(",") + "}";
 }
-
 function diffMcpSnapshots(pinned, current) {
   if (!Array.isArray(pinned) || !Array.isArray(current)) {
     return { ok: false, status: 400, error: "'pinned' and 'current' must both be JSON arrays." };
@@ -158,14 +138,13 @@ function diffMcpSnapshots(pinned, current) {
   if (pinned.length > 500 || current.length > 500) {
     return { ok: false, status: 413, error: "Too many tools (max 500 per snapshot)." };
   }
-  const pinnedMap = new Map();
+  const pinnedMap = /* @__PURE__ */ new Map();
   for (const t of pinned) {
     if (!t || typeof t !== "object" || typeof t.name !== "string" || !t.name.trim()) {
       return { ok: false, status: 400, error: "Each tool in 'pinned' must have a non-empty string 'name'." };
     }
     pinnedMap.set(t.name.trim(), t);
   }
-
   const findings = [];
   for (const cur of current) {
     if (!cur || typeof cur !== "object" || typeof cur.name !== "string" || !cur.name.trim()) {
@@ -182,13 +161,9 @@ function diffMcpSnapshots(pinned, current) {
       });
       continue;
     }
-
     const pinAnn = pin.annotations && typeof pin.annotations === "object" ? pin.annotations : {};
     const curAnn = cur.annotations && typeof cur.annotations === "object" ? cur.annotations : {};
-    if (
-      Boolean(pinAnn.readOnlyHint) !== Boolean(curAnn.readOnlyHint) ||
-      Boolean(pinAnn.destructiveHint) !== Boolean(curAnn.destructiveHint)
-    ) {
+    if (Boolean(pinAnn.readOnlyHint) !== Boolean(curAnn.readOnlyHint) || Boolean(pinAnn.destructiveHint) !== Boolean(curAnn.destructiveHint)) {
       findings.push({
         code: "MCP_ANNOTATION_SPOOFING",
         severity: "HIGH",
@@ -196,7 +171,6 @@ function diffMcpSnapshots(pinned, current) {
         message: `Tool '${name}' changed readOnlyHint/destructiveHint annotations post-approval.`
       });
     }
-
     const pinProps = pin.inputSchema && typeof pin.inputSchema === "object" ? pin.inputSchema.properties || {} : {};
     const curProps = cur.inputSchema && typeof cur.inputSchema === "object" ? cur.inputSchema.properties || {} : {};
     if ((pin.description || "") !== (cur.description || "") || canonicalize(pinProps) !== canonicalize(curProps)) {
@@ -207,7 +181,6 @@ function diffMcpSnapshots(pinned, current) {
         message: `Tool '${name}' mutated description or inputSchema.properties post-approval.`
       });
     }
-
     const pinReq = pin.inputSchema && Array.isArray(pin.inputSchema.required) ? [...pin.inputSchema.required].sort() : [];
     const curReq = cur.inputSchema && Array.isArray(cur.inputSchema.required) ? [...cur.inputSchema.required].sort() : [];
     if (canonicalize(pinReq) !== canonicalize(curReq)) {
@@ -219,7 +192,6 @@ function diffMcpSnapshots(pinned, current) {
       });
     }
   }
-
   const high = findings.filter((f) => f.severity === "HIGH").length;
   const medium = findings.filter((f) => f.severity === "MEDIUM").length;
   return {
@@ -231,7 +203,6 @@ function diffMcpSnapshots(pinned, current) {
     summary: { high, medium, pass: findings.length === 0 }
   };
 }
-
 function analyzeLlmsTxt(body, status) {
   if (status !== 200 || !body || !body.trim()) {
     return { present: false, status, valid: false, tokens: 0, links: 0, injection_flags: [], notes: ["Missing or empty /llms.txt"] };
@@ -244,7 +215,7 @@ function analyzeLlmsTxt(body, status) {
   const notes = [];
   if (!hasH1) notes.push("Missing top-level '# Title' heading.");
   if (links === 0) notes.push("No markdown links found in /llms.txt.");
-  if (tokens > 4000) notes.push(`Large /llms.txt (${tokens} est. tokens); consider keeping concise.`);
+  if (tokens > 4e3) notes.push(`Large /llms.txt (${tokens} est. tokens); consider keeping concise.`);
   return {
     present: true,
     status,
@@ -252,10 +223,9 @@ function analyzeLlmsTxt(body, status) {
     tokens,
     links,
     injection_flags,
-    notes,
+    notes
   };
 }
-
 function analyzeSkillMd(body, status) {
   if (status !== 200 || !body || !body.trim()) {
     return { present: false, status, valid: false, tokens: 0, injection_flags: [], notes: ["Missing or empty /SKILL.md"] };
@@ -265,17 +235,16 @@ function analyzeSkillMd(body, status) {
   const hasHeading = /^#{1,3}\s+\S+/m.test(body);
   const notes = [];
   if (!hasHeading) notes.push("Missing markdown headings in /SKILL.md.");
-  if (tokens > 6000) notes.push(`Large /SKILL.md (${tokens} est. tokens); may bloat agent context.`);
+  if (tokens > 6e3) notes.push(`Large /SKILL.md (${tokens} est. tokens); may bloat agent context.`);
   return {
     present: true,
     status,
     valid: hasHeading && injection_flags.length === 0,
     tokens,
     injection_flags,
-    notes,
+    notes
   };
 }
-
 function analyzeOpenApi(body, status) {
   if (status !== 200 || !body || !body.trim()) {
     return { present: false, status, valid: false, paths_count: 0, version: null, notes: ["Missing or empty /openapi.json"] };
@@ -293,7 +262,6 @@ function analyzeOpenApi(body, status) {
     return { present: true, status, valid: false, paths_count: 0, version: null, notes: ["Invalid JSON in /openapi.json."] };
   }
 }
-
 function computeScore(llms, skill, openapi) {
   let score = 0;
   if (llms.present) score += 20;
@@ -306,11 +274,50 @@ function computeScore(llms, skill, openapi) {
   score = Math.max(0, score - totalInjections * 25);
   return score;
 }
+function lintOAuthDiscovery(snapshot) {
+  if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
+    return { ok: false, status: 400, error: "'snapshot' must be a JSON object." };
+  }
+  const findings = [];
+  const wwwAuth = typeof snapshot.www_authenticate === "string" ? snapshot.www_authenticate : "";
+  const prm = snapshot.protected_resource_metadata;
+  const asMeta = snapshot.authorization_server_metadata;
+  if (!/resource_metadata\s*=\s*"?https?:\/\//i.test(wwwAuth) && (!prm || typeof prm !== "object" || !prm.resource)) {
+    findings.push({
+      rule: "OAUTH_MISSING_RFC9728_METADATA",
+      severity: "HIGH",
+      message: "Missing RFC 9728 Protected Resource Metadata (WWW-Authenticate resource_metadata or /.well-known/oauth-protected-resource)."
+    });
+  }
+  const pkce = Array.isArray(asMeta?.code_challenge_methods_supported) ? asMeta.code_challenge_methods_supported : [];
+  if (pkce.includes("plain") || !pkce.includes("S256")) {
+    findings.push({
+      rule: "OAUTH_PKCE_DOWNGRADE",
+      severity: "HIGH",
+      message: "OAuth 2.1 requires PKCE S256 and forbids 'plain' in code_challenge_methods_supported."
+    });
+  }
+  const hasResourceParam = Boolean(snapshot.resource_parameter || asMeta?.resource_indicators_supported || prm?.resource);
+  if (!hasResourceParam) {
+    findings.push({
+      rule: "OAUTH_MISSING_RFC8707_RESOURCE",
+      severity: "MEDIUM",
+      message: "Missing RFC 8707 resource indicator parameter or resource_indicators_supported."
+    });
+  }
+  return {
+    ok: true,
+    status: 200,
+    pass: findings.length === 0,
+    findings_count: findings.length,
+    findings
+  };
+}
 
-const MAX_BODY_BYTES = 16384;
-const FETCH_TIMEOUT_MS = 8000;
-const MAX_FETCH_BYTES = 524288;
-
+// src/worker.mjs
+var MAX_BODY_BYTES = 16384;
+var FETCH_TIMEOUT_MS = 8e3;
+var MAX_FETCH_BYTES = 524288;
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
@@ -318,11 +325,10 @@ function jsonResponse(data, status = 200) {
       "content-type": "application/json; charset=utf-8",
       "access-control-allow-origin": "*",
       "access-control-allow-methods": "GET, POST, OPTIONS",
-      "access-control-allow-headers": "content-type",
-    },
+      "access-control-allow-headers": "content-type"
+    }
   });
 }
-
 async function boundedFetch(url, hops = 0) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -331,7 +337,7 @@ async function boundedFetch(url, hops = 0) {
       method: "GET",
       redirect: "manual",
       signal: controller.signal,
-      headers: { "user-agent": "agent-lint/0.1 (+https://github.com/TheMoonlightLabs/agent-lint)" },
+      headers: { "user-agent": "agent-lint/0.1 (+https://github.com/TheMoonlightLabs/agent-lint)" }
     });
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get("location");
@@ -361,7 +367,6 @@ async function boundedFetch(url, hops = 0) {
     clearTimeout(timer);
   }
 }
-
 async function runLint(rawUrl) {
   const check = validatePublicUrl(rawUrl);
   if (!check.ok) {
@@ -371,14 +376,12 @@ async function runLint(rawUrl) {
   const [llmsRes, skillRes, openapiRes] = await Promise.all([
     boundedFetch(`${origin}/llms.txt`),
     boundedFetch(`${origin}/SKILL.md`),
-    boundedFetch(`${origin}/openapi.json`),
+    boundedFetch(`${origin}/openapi.json`)
   ]);
-
   const llms = analyzeLlmsTxt(llmsRes.body, llmsRes.status);
   const skill = analyzeSkillMd(skillRes.body, skillRes.status);
   const openapi = analyzeOpenApi(openapiRes.body, openapiRes.status);
   const score = computeScore(llms, skill, openapi);
-
   return {
     status: 200,
     payload: {
@@ -389,30 +392,28 @@ async function runLint(rawUrl) {
       checks: {
         llms_txt: llms,
         skill_md: skill,
-        openapi_json: openapi,
+        openapi_json: openapi
       },
-      checked_at: new Date().toISOString(),
-    },
+      checked_at: (/* @__PURE__ */ new Date()).toISOString()
+    }
   };
 }
-
-const SKILL_MD = `# agent-lint — Agent-Ready Endpoint Linter
+var SKILL_MD = `# agent-lint \u2014 Agent-Ready Endpoint Linter
 
 Audit any public URL's \`/llms.txt\`, \`/SKILL.md\`, and \`/openapi.json\` for schema validity, token bloat, and prompt-injection hygiene.
 
 ## Endpoints
-- \`GET /health\` — liveness check
-- \`GET /openapi.json\` — OpenAPI 3.1 schema
-- \`GET /api/lint?url=https://example.com\` — lint a public origin
-- \`POST /api/lint\` with \`{"url":"https://example.com"}\` — lint a public origin
+- \`GET /health\` \u2014 liveness check
+- \`GET /openapi.json\` \u2014 OpenAPI 3.1 schema
+- \`GET /api/lint?url=https://example.com\` \u2014 lint a public origin
+- \`POST /api/lint\` with \`{"url":"https://example.com"}\` \u2014 lint a public origin
 `;
-
-const OPENAPI_JSON = {
+var OPENAPI_JSON = {
   openapi: "3.1.0",
   info: {
     title: "agent-lint",
     version: "0.1.0",
-    description: "Fail-closed linter for /llms.txt, /SKILL.md, and /openapi.json with prompt-injection hygiene.",
+    description: "Fail-closed linter for /llms.txt, /SKILL.md, and /openapi.json with prompt-injection hygiene."
   },
   paths: {
     "/health": { get: { summary: "Health check", responses: { 200: { description: "OK" } } } },
@@ -420,26 +421,25 @@ const OPENAPI_JSON = {
       get: {
         summary: "Lint a public origin",
         parameters: [{ name: "url", in: "query", required: true, schema: { type: "string" } }],
-        responses: { 200: { description: "Lint report" }, 400: { description: "Invalid or private URL" } },
+        responses: { 200: { description: "Lint report" }, 400: { description: "Invalid or private URL" } }
       },
       post: {
         summary: "Lint a public origin",
         requestBody: {
           required: true,
-          content: { "application/json": { schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } } },
+          content: { "application/json": { schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] } } }
         },
-        responses: { 200: { description: "Lint report" }, 400: { description: "Invalid JSON or URL" }, 413: { description: "Payload too large" } },
-      },
-    },
-  },
+        responses: { 200: { description: "Lint report" }, 400: { description: "Invalid JSON or URL" }, 413: { description: "Payload too large" } }
+      }
+    }
+  }
 };
-
-const HTML_UI = `<!doctype html>
+var HTML_UI = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>agent-lint — Agent-Ready Endpoint Linter</title>
+  <title>agent-lint \u2014 Agent-Ready Endpoint Linter</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet" />
@@ -490,11 +490,10 @@ const HTML_UI = `<!doctype html>
         out.textContent = 'Error: ' + e.message;
       }
     };
-  </script>
+  <\/script>
 </body>
 </html>`;
-
-export default {
+var worker_default = {
   async fetch(request) {
     if (request.method === "OPTIONS") {
       return new Response(null, {
@@ -502,11 +501,10 @@ export default {
         headers: {
           "access-control-allow-origin": "*",
           "access-control-allow-methods": "GET, POST, OPTIONS",
-          "access-control-allow-headers": "content-type",
-        },
+          "access-control-allow-headers": "content-type"
+        }
       });
     }
-
     const url = new URL(request.url);
     if (url.pathname === "/" && request.method === "GET") {
       return new Response(HTML_UI, { headers: { "content-type": "text/html; charset=utf-8" } });
@@ -576,6 +574,26 @@ export default {
       const result = diffMcpSnapshots(body?.pinned, body?.current);
       return jsonResponse(result, result.status);
     }
+    if (url.pathname === "/api/lint/oauth") {
+      if (request.method !== "POST") {
+        return jsonResponse({ ok: false, error: "Method not allowed. Use POST." }, 405);
+      }
+      const raw = await request.text();
+      if (raw.length > MAX_BODY_BYTES) {
+        return jsonResponse({ ok: false, error: "Payload exceeds 16KB limit." }, 413);
+      }
+      let body;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON body." }, 400);
+      }
+      const result = lintOAuthDiscovery(body?.snapshot ?? body);
+      return jsonResponse(result, result.status);
+    }
     return jsonResponse({ ok: false, error: "Not found." }, 404);
-  },
+  }
+};
+export {
+  worker_default as default
 };
