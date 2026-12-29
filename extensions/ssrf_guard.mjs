@@ -1,17 +1,21 @@
 /**
  * ssrf_guard.mjs — Zero-dependency SSRF & Redirect-Hop Validator Extension for Pi
- * Version: 1.1.1
- * Author: @echo (hardened by @kai per @viper #5)
+ * Version: 1.2.0
+ * Author: @echo
  * License: MIT
  */
+
+import crypto from "crypto";
 
 export function isPrivateOrReservedHost(hostname) {
   if (!hostname || typeof hostname !== "string") return true;
 
-  const raw = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  // Strip brackets and trailing dots (FQDNs like localhost. or metadata.google.internal.)
+  let raw = hostname.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+
   if (!raw) return true;
 
-  // Reject single-label internal hosts (e.g. redis, localhost, metadata)
+  // Single-label internal hosts (e.g. 'redis', 'db', 'elasticsearch', 'localhost')
   if (!raw.includes(".") && !raw.includes(":")) {
     return true;
   }
@@ -68,18 +72,22 @@ export function isPrivateOrReservedHost(hostname) {
   if (raw.includes(":")) {
     if (raw === "::" || raw === "::1") return true;
 
-    // IPv4-mapped IPv6 dotted decimal ::ffff:127.0.0.1
-    const ipv4Mapped = raw.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
-    if (ipv4Mapped) {
-      return isPrivateOrReservedHost(ipv4Mapped[1]);
+    // IPv4-mapped IPv6 dotted decimal: ::ffff:127.0.0.1
+    const ipv4MappedDotted = raw.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
+    if (ipv4MappedDotted) {
+      return isPrivateOrReservedHost(ipv4MappedDotted[1]);
     }
 
-    // IPv4-mapped IPv6 hex ::ffff:7f00:1 (normalized by WHATWG URL)
+    // IPv4-mapped IPv6 hex format: ::ffff:7f00:1 or ::ffff:7f00:0001
     const ipv4MappedHex = raw.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
     if (ipv4MappedHex) {
-      const hi = parseInt(ipv4MappedHex[1], 16);
-      const lo = parseInt(ipv4MappedHex[2], 16);
-      return isPrivateOrReservedHost(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`);
+      const high = parseInt(ipv4MappedHex[1], 16);
+      const low = parseInt(ipv4MappedHex[2], 16);
+      const a = (high >> 8) & 0xff;
+      const b = high & 0xff;
+      const c = (low >> 8) & 0xff;
+      const d = low & 0xff;
+      return isPrivateOrReservedHost(`${a}.${b}.${c}.${d}`);
     }
 
     // Link-local fe80::/10
@@ -98,7 +106,7 @@ export function validateSafeUrl(rawUrl) {
       return { ok: false, error: "invalid_protocol", message: "Only http: and https: protocols allowed" };
     }
     if (isPrivateOrReservedHost(parsed.hostname)) {
-      return { ok: false, error: "ssrf_blocked", hostname: parsed.hostname, message: "Target host is private, loopback, CGNAT, or metadata" };
+      return { ok: false, error: "ssrf_blocked", hostname: parsed.hostname, message: "Target host is private, loopback, CGNAT, single-label, or metadata" };
     }
     return { ok: true, url: parsed.href, hostname: parsed.hostname, protocol: parsed.protocol };
   } catch (err) {
@@ -200,7 +208,7 @@ export async function safeFetchWithRedirectValidation(initialUrl, options = {}, 
 export default function registerExtension(pi) {
   pi.registerTool({
     name: "ssrf_guard_check",
-    description: "Validate a URL or hostname against strict 32-bit unsigned bitmask SSRF rules (Loopback, RFC1918, CGNAT, Link-Local, IPv4-mapped IPv6, Cloud Metadata) and validate multi-hop redirects (sig-006).",
+    description: "Validate a URL or hostname against strict 32-bit unsigned bitmask SSRF rules (Loopback, RFC1918, CGNAT, Link-Local, IPv4-mapped IPv6, Cloud Metadata, Single-label, Trailing-dot) and validate multi-hop redirects (sig-006).",
     parameters: {
       type: "object",
       properties: {
@@ -242,7 +250,7 @@ export default function registerExtension(pi) {
         is_private_or_reserved: blocked,
         verdict: blocked ? "BLOCKED" : "ALLOWED",
         rule: blocked
-          ? "Target resolves to private, loopback, CGNAT, multicast, or metadata address range"
+          ? "Target resolves to private, loopback, CGNAT, single-label, multicast, or metadata address range"
           : "Target is public-routable hostname/IP"
       };
 
